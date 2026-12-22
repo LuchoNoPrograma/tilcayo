@@ -35,7 +35,7 @@ HOST = os.environ.get("TILCAYO_HOST", "127.0.0.1")
 PORT = int(os.environ.get("TILCAYO_PORT", "8766"))
 API_KEY = os.environ.get("TILCAYO_API_KEY", "")
 MAX_BYTES = 20 * 1024 * 1024
-EXTENSIONES = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
+EXTENSIONES = {".docx", ".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("tilcayo")
@@ -82,14 +82,16 @@ class Manejador(BaseHTTPRequestHandler):
             respuesta = lector(nombre, datos)
             respuesta["segundos"] = round(time.time() - inicio, 2)
             # El texto y los campos nunca van al log: son datos personales.
-            log.info("%s %s (%d bytes) en %.1fs", url.path, nombre, largo, respuesta["segundos"])
+            log.info("%s (%d bytes) en %.1fs", url.path, largo, respuesta["segundos"])
             self._responder(200, respuesta)
         except TimeoutError:
-            log.warning("%s %s superó %.0fs", url.path, nombre, TIEMPO_LIMITE)
+            log.warning("%s superó %.0fs", url.path, TIEMPO_LIMITE)
             self._responder(503, {"ok": False, "mensaje": "El servicio OCR está ocupado; intente de nuevo en unos segundos."})
-        except Exception as ex:
-            log.exception("Error procesando %s", nombre)
-            self._responder(500, {"ok": False, "mensaje": "No se pudo leer el documento: %s" % ex})
+        except ValueError as ex:
+            self._responder(400, {"ok": False, "mensaje": str(ex)})
+        except Exception:
+            log.error("Error procesando la petición %s", url.path)
+            self._responder(500, {"ok": False, "mensaje": "No se pudo leer el documento"})
 
     def log_message(self, formato, *args):
         pass  # cada petición ya deja su línea (ruta, tamaño y tiempo) en do_POST

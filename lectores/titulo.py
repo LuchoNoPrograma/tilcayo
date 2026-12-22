@@ -23,7 +23,10 @@ from inferencia.difuso import distancia, palabras_parecidas
 from inferencia.fechas import extraer_fecha
 from inferencia.instituciones import departamento_de_universidad, extraer_centro
 from inferencia.lugares import departamento_en_texto
+from inferencia.personas import campos_nombre
 from inferencia.texto import normalizar
+from lectores.constancia import EXPERIENCIA, campos_constancia
+from lectores.curso import campos_curso, es_curso, sin_periodo
 
 # Reverso de un título: asiento en libros ('Registrado Fs. No.', 'Se tomó razón a fojas').
 MARCA_REVERSO = re.compile(r"\bFOJAS\b|\bFS\.?\s*N|TOMO RAZON|\bREGISTRAD[OA]\s+EN\b|\bDEL\s+LIBRO\b")
@@ -45,15 +48,15 @@ MARCAS_LEGALIZACION = ["FOTOCOPIA", "FOTOSTATICA", "ARCHIVO CENTRAL", "REVISADO 
 # Frases que suelen preceder al nombre del titulado
 PRE_NOMBRE_RE = re.compile(
     r"(?:A\s+FAVOR\s+DE|A\s+NOMBRE\s+DE|CONFIERE\s+A|OTORGA\s+A|CONCEDE\s+A|EXPIDE\s+A|"
-    r"CERT[A-Z]{0,4}CA\s+QUE|VIEREN\s+QUE|"
-    r"\bDON\b|\bDONA\b|\bSR\.?A?\b|\bSENOR(?:A|ITA)?\b|POR\s+CUANTO\s*:?|\bA\s*:)\s*:?\s*",
+    r"CERT[A-Z]{0,4}CAN?\s+QUE|VIEREN\s+QUE|\b(?:PARTICIPANTE|ESTUDIANTE|BENEFICIARI[OA])\s*[:\n]|"
+    r"\bDON\b|\bDONA\b|\bSR\.?A?\b|\bSENOR(?:A|ITA)?\b|POR\s+CUANTO\s*[:,]?|\bA\s*:)\s*:?\s*",
 )
 PALABRAS_NO_NOMBRE = {
     "UNIVERSIDAD", "TITULO", "DIPLOMA", "ACADEMICO", "PROVISION", "NACIONAL", "REPUBLICA",
     "BOLIVIA", "ESTADO", "PLURINACIONAL", "MINISTERIO", "EDUCACION", "FACULTAD", "CARRERA",
     "RECTOR", "RECTORA", "SECRETARIO", "SECRETARIA", "GENERAL", "LICENCIADO", "LICENCIADA",
     "INGENIERO", "INGENIERA", "POR", "CUANTO", "HABIENDO", "CONFIERE", "OTORGA", "SERIE",
-    "FIRMA", "SELLO", "PRESENTE", "CEDULA", "IDENTIDAD", "EN", "DEL", "AMAZONICA", "PANDO",
+    "FIRMA", "SELLO", "PRESENTE", "CEDULA", "IDENTIDAD", "EN", "AMAZONICA", "PANDO",
     "TECNICO", "SUPERIOR", "NACIONALIDAD", "NACIDO", "NACIDA", "JEFE", "DIVISION", "DOCUMENTOS",
     "ARCHIVO", "CERTIFICA", "REVISADO", "ENCARGADO", "UNIDAD", "RECURSOS", "HUMANOS", "SALUD",
     "DEPORTES", "TITULOS", "PROFESIONAL", "REGISTRO", "LIBRO", "RESOLUCION", "GRADO", "OFICINA",
@@ -75,6 +78,9 @@ PALABRAS_NO_NOMBRE = {
     "ELECTRONICO", "INCOMPATIBILIDAD", "PERCEPCION", "DEUDAS", "SOLICITUD", "INCORPORACION", "BANCO",
     "FECHA", "PRESENTACION", "PUESTO", "TRABAJO", "CARGO", "DONDE", "TRABAJA", "TIPO", "REMUNERACION", "NUMERO",
     "TELEFONO", "CELULAR", "CENTRO", "INSTRUCCION",
+    "HORAS", "RELOJ", "DURACION", "ESTUDIOS", "UNIVERSITARIOS", "CAPACITACION", "SEMINARIO",
+    "CURSO", "TALLER", "PARTICIPACION", "ORGANIZACION", "IBEROAMERICANOS", "AMERICANOS",
+    "LEARNING", "PRESIDENCIA", "ESTRATEGIA", "HERRAMIENTAS", "APRENDIZAJE", "COLABORACION",
 }
 
 
@@ -251,7 +257,8 @@ def _parece_nombre(linea):
     palabras = re.findall(r"[A-Z]+", linea)
     if palabras and re.fullmatch(r"[IVX]+", palabras[0]) and re.match(r"\s*[IVX]+\s*[.\-)]", linea):
         return False  # 'II.- RECLUTAMIENTO': apartado numerado
-    if not (2 <= len(palabras) <= 6):
+    nombres = campos_nombre(linea)["nombres"].split()
+    if not (2 <= len(palabras) <= 12 and len(nombres) <= 4) or "DEL" in nombres:
         return False
     sueltas = ("DE", "DEL", "LA", "EL", "LOS", "LAS", "Y", "A", "AL", "EN")
     if palabras[0] in sueltas or palabras[-1] in sueltas:  # 'DE BOLIMA', 'JUCACION DE': restos de una frase
@@ -266,7 +273,7 @@ def _parece_nombre(linea):
 def _limpiar_nombre(s):
     s = re.sub(r"^\s*\(A\)\s*", "", s)
     s = re.split(r"[,;:]|\bCON\b|\bC\.?\s?I\b|\bNACID|\bNATURAL\b|\d", s)[0]
-    s = re.sub(r"\s+(?:%s)\s*$" % CIUDADES_RE, "", s.strip())       # '... JOSUE LA PAZ'
+    s = re.sub(r"(?<!\bDE)\s+(?:%s)\s*$" % CIUDADES_RE, "", s.strip())       # '... JOSUE LA PAZ'
     s = re.sub(r"\s+[A-Z]+\s+DE\s*$", "", s)                          # '... JOSUE TARZO DE'
     return re.sub(r"\s+", " ", s).strip(" .-")
 
@@ -279,7 +286,7 @@ def _nombres_similares(a, b):
                for x, y in zip(pa, pb))
 
 
-def _nombre_principal(cuerpo, legalizacion, en_mayusculas):
+def _nombre_principal(cuerpo, legalizacion, en_mayusculas, excluidas=()):
     # 1) Sello de archivo de las fotocopias legalizadas: 'Perteneciente a: APELLIDOS NOMBRES'
     m = re.search(r"PERTENECIENTE\s+A\s*:?\s*", legalizacion)
     if m:
@@ -289,7 +296,7 @@ def _nombre_principal(cuerpo, legalizacion, en_mayusculas):
                 return cand
     # 2) Texto que sigue a "a favor de", "certifica que:", "por cuanto:", ...
     for m in PRE_NOMBRE_RE.finditer(cuerpo):
-        resto = cuerpo[m.end():m.end() + 120].lstrip(" :.-")
+        resto = cuerpo[m.end():m.end() + 120].lstrip(" ,:.-")
         primera = resto.split("\n")[0].strip() or (resto.split("\n")[1] if "\n" in resto else "")
         cand = _limpiar_nombre(primera)
         if _parece_nombre(cand):
@@ -306,6 +313,8 @@ def _nombre_principal(cuerpo, legalizacion, en_mayusculas):
     #    en MAYÚSCULAS: así viene el titulado; las firmas suelen venir en mayúsculas/minúsculas.
     lineas = cuerpo.split("\n")
     for linea in [l for l in lineas if l in en_mayusculas] + lineas:
+        if linea in excluidas:
+            continue
         cand = _limpiar_nombre(linea)  # se revisa ya limpio: 'JUCACION DE SANTA CRUZ' queda 'JUCACION DE'
         if linea.lstrip().startswith(("-", "•", "*", "·")):  # viñetas de un programa o temario
             continue
@@ -326,7 +335,7 @@ def _es_firma(lineas, linea):
 
 
 def extraer_nombre(cuerpo, legalizacion="", en_mayusculas=(), lineas_titulo=()):
-    nombre = _nombre_principal(cuerpo, legalizacion, en_mayusculas)
+    nombre = _nombre_principal(cuerpo, legalizacion, en_mayusculas, lineas_titulo)
     if not nombre:
         return ""
     # Si el nombre salió de un encabezado en letra decorativa (USFX: 'IMABEL GRAVO SALAZAR')
@@ -397,10 +406,22 @@ def extraer_campos(texto):
         tipo = "DIPLOMA ACADEMICO"
     if not nivel and tipo == "DIPLOMADO":
         nivel = "DIPLOMADO"
+    constancia = campos_constancia(cuerpo)
+    curso = not constancia and not nivel and (tipo == "CERTIFICADO" or not tipo) and es_curso(cuerpo)
+    if curso:
+        tipo = "CERTIFICADO"
     centro = extraer_centro(cuerpo, t)
     if not centro and tipo == "TITULO DE BACHILLER EN HUMANIDADES":
         centro = Inferencia("MINISTERIO DE EDUCACION", fuente="por defecto: el bachillerato lo emite el Ministerio")
-    fecha, fecha_texto = extraer_fecha(cuerpo, legalizacion)
+    if constancia.get("tipo") == EXPERIENCIA and not constancia["institucion"]:
+        constancia["institucion"] = centro
+    fecha, fecha_texto = extraer_fecha(
+        sin_periodo(cuerpo) if curso or constancia.get("tipo") == EXPERIENCIA else cuerpo, legalizacion
+    )
+    extra = campos_curso(cuerpo) if curso else {}
+    titulo = extra.pop("nombre_titulo", "") or titulo
+    lineas_titulo.update((titulo, valor(centro)))
+    nombre = extraer_nombre(cuerpo, legalizacion, en_mayusculas, lineas_titulo)
     return {
         "nombre_titulo": titulo,
         "nivel": nivel,
@@ -409,9 +430,12 @@ def extraer_campos(texto):
         "fecha_emision": fecha,
         "fecha_texto": fecha_texto,
         "ci": extraer_ci(cuerpo),
-        "nombre_persona": extraer_nombre(cuerpo, legalizacion, en_mayusculas, lineas_titulo),
+        "nombre_persona": nombre,
+        **campos_nombre(nombre),
         "centro_formacion": centro,
         "departamento": extraer_departamento(cuerpo, centro),
+        **extra,
+        **constancia,
     }
 
 

@@ -744,6 +744,11 @@ def leer_imagen(imagen, modo="completo"):
         todas += [dict(c, x0=c["x0"] + x0, x1=c["x1"] + x0, y0=c["y0"] + y0, y1=c["y1"] + y0) for c in cajas]
         bloques.append("\n".join(celda["texto"] for fila in filas for celda in fila))
     texto = "\n\n".join(b for b in bloques if b)
+    if not texto.strip():
+        # En capturas compactas, el recorte por regiones puede perder texto visible en la página entera.
+        texto_rapido, pares_rapidos, cajas_rapidas = _lectura_rapida(imagen)
+        if sum(c.isalnum() for c in texto_rapido) >= 20:
+            texto, pares, todas = texto_rapido, pares_rapidos, cajas_rapidas
     # Los pares van aparte: sirven en carnets, pero en un título confunden ('NACIONALIDAD: requisitos...').
     return {"texto": texto, "pares": pares, "giro": giro, "regiones": len(regiones), "modo": modo,
             "calidad": _metricas_calidad(imagen, todas),

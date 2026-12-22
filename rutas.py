@@ -2,12 +2,15 @@
 
 Los extractores devuelven campo -> texto o Inferencia; `_final` separa lo que se guarda (`campos`, solo texto)
 de la explicación de cada dato deducido (`inferencias`)."""
+from datetime import datetime
+
 import respaldo_ia
 from inferencia import Inferencia, detalles, valor, valores
 from inferencia.difuso import distancia
 from inferencia.texto import normalizar
+from inferencia.personas import campos_nombre
 from lectores.carnet import completar_con_mrz, extraer_carnet
-from lectores.clasificar import aviso_ruta, clasificar_titulo, detectar
+from lectores.clasificar import aviso_ruta, clasificar_titulo, detectar, documento_administrativo
 from lectores.comun import resultado_documento, sin_pendientes
 from lectores.nacimiento import extraer_nacimiento
 from lectores.titulo import CAMPOS_TITULO, agrupar_titulos, es_anverso, extraer_campos
@@ -109,7 +112,7 @@ def _final(respuesta):
 def _respaldo(respuesta, datos, documento):
     """Completa con Gemini los campos pendientes (si está activo) y lo deja anotado."""
     pendientes = respuesta.get("campos_pendientes") or []
-    if not pendientes or not respaldo_ia.activo():
+    if not pendientes or datos.startswith(b"PK\x03\x04") or not respaldo_ia.activo():
         return
     leidos, modelo = respaldo_ia.completar(datos, mime(datos), documento, pendientes)
     if not leidos:
@@ -123,7 +126,8 @@ def _respaldo(respuesta, datos, documento):
 
 def _en_cascada(leer, nombre, datos, completos):
     """Lectura rápida; si quedan vacíos campos de `completos`, se repite con la lectura completa."""
-    if CASCADA:
+    previa = getattr(REUSO, "lectura", None)
+    if CASCADA and not (previa and previa[0] is datos and previa[1] == "completo"):
         respuesta = leer(nombre, datos, "rapido")
         campos = respuesta.get("campos") or {}
         if all(campos.get(k) for k in completos):
@@ -152,10 +156,19 @@ def _resultado_titulo(textos):
             campos["tipo"] = "TITULO EN PROVISION NACIONAL"
     else:
         campos = extraer_campos(texto)
-    pendientes = [k for k in CAMPOS_TITULO if not campos.get(k)]
-    advertencias = ["Revise los campos detectados antes de guardar."]
-    sin_pendientes(advertencias, pendientes)
+    campos.update(campos_nombre(valor(campos["nombre_persona"])))
     categoria, documento = clasificar_titulo(campos, texto)
+    requeridos = {
+        "curso": ("nombre_persona", "nombre_titulo", "centro_formacion"),
+        "idioma": ("nombre_persona", "idioma"),
+        "experiencia": ("nombre_persona", "institucion"),
+    }.get(categoria, CAMPOS_TITULO)
+    pendientes = [k for k in requeridos if not campos.get(k)]
+    advertencias = ["Revise los campos detectados antes de guardar."]
+    emision, fin = (valor(campos.get(clave)) for clave in ("fecha_emision", "fecha_fin"))
+    if emision and fin and datetime.strptime(emision, "%d/%m/%Y") < datetime.strptime(fin, "%d/%m/%Y"):
+        advertencias.append("La fecha de emisión leída es anterior al fin del período. Revise ambas fechas.")
+    sin_pendientes(advertencias, pendientes)
     return {"texto": texto, "categoria": categoria, "documento": documento, "campos": campos,
             "campos_pendientes": pendientes, "advertencias": advertencias}
 
@@ -163,6 +176,7 @@ def _resultado_titulo(textos):
 def leer_titulo(nombre, datos):
     respuesta = _en_cascada(_leer_titulo, nombre, datos, CAMPOS_TITULO)
     _respaldo(respuesta, datos, "título o diploma académico")
+    respuesta["campos"].update(campos_nombre(valor(respuesta["campos"].get("nombre_persona")) or ""))
     respuesta["categoria"], respuesta["documento"] = clasificar_titulo(respuesta["campos"], respuesta.get("texto") or "")
     aviso_ruta(respuesta, "titulo")
     return _final(respuesta)
@@ -194,6 +208,7 @@ def _nombre_del_archivo(titulos):
         else:
             continue  # Otro nombre: puede ser otra persona.
         titulo["campos"]["nombre_persona"] = dato
+        titulo["campos"].update(campos_nombre(comun))
         titulo["campos_pendientes"] = [k for k in titulo["campos_pendientes"] if k != "nombre_persona"]
         sin_pendientes(titulo["advertencias"], titulo["campos_pendientes"])
 
@@ -235,6 +250,7 @@ def leer_carnet(nombre, datos):
     extranjero = valor(campos.get("ci") or "").startswith("E-") or campos.get("resolucion_migratoria") \
         or campos.get("tipo_permanencia") or "EXTRANJERO" in normalizar(respuesta.get("texto") or "")
     respuesta["documento"] = "CEDULA DE EXTRANJERO" if extranjero else "CEDULA DE IDENTIDAD"
+    campos["domicilio"] = campos.get("direccion") or ""  # nombre anterior del campo: lo leen MUKE y otros clientes
     aviso_ruta(respuesta, "identidad")
     return _final(respuesta)
 
@@ -265,13 +281,31 @@ def leer_nacimiento(nombre, datos):
 # Detección automática
 # ---------------------------------------------------------------------------
 
+def leer_administrativo(nombre, datos):
+    texto, detalle = leer_texto(datos)
+    advertencias = []
+    if detalle.get("paginas_pdf", 0) > MAX_PAGINAS:
+        advertencias.append("Solo se leyeron las primeras %d de %d páginas." % (MAX_PAGINAS, detalle["paginas_pdf"]))
+    return _final({
+        "ok": True,
+        "tipo_documento": "administrativo",
+        "categoria": "otros",
+        "documento": documento_administrativo(texto) or "DOCUMENTO ADMINISTRATIVO",
+        "texto": texto,
+        "campos": {},
+        "campos_pendientes": [],
+        "advertencias": advertencias,
+        "motor": {k: v for k, v in detalle.items() if k != "textos"},
+    })
+
+
 def leer_auto(nombre, datos):
     """Detecta el documento y lo lee con el lector que le corresponde, sin volver a hacer OCR."""
     REUSO.lectura = (datos, "completo", leer_crudo(datos, "completo"))
     try:
         texto, _ = leer_texto(datos, con_pares=True)
         ruta = detectar(texto)
-        respuesta = {"titulo": leer_titulo, "carnet": leer_carnet, "certificado-nacimiento": leer_nacimiento}[ruta](nombre, datos)
+        respuesta = LECTORES["/ocr/" + ruta](nombre, datos)
     finally:
         REUSO.lectura = None
     respuesta["ruta_detectada"] = ruta
@@ -283,5 +317,6 @@ LECTORES = {
     "/ocr/titulo": leer_titulo,
     "/ocr/carnet": leer_carnet,
     "/ocr/certificado-nacimiento": leer_nacimiento,
+    "/ocr/administrativo": leer_administrativo,
     "/ocr/auto": leer_auto,  # detecta título, carnet o certificado de nacimiento
 }

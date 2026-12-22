@@ -1,7 +1,12 @@
 .venv/
 __pycache__/
 *.pyc
+.idea/
+.vscode/
+
 # Documentos reales (datos personales): nunca al repositorio
 muestras/
 resultados/
 dist/
+
+/cv_docentes/

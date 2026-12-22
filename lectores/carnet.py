@@ -4,8 +4,31 @@ import re
 from inferencia import Inferencia, valor
 from inferencia.lugares import departamento_por_sigla, lugar_por_partes, pais_cercano
 from inferencia.mrz import leer_mrz
+from inferencia.personas import campos_nombre, separar_apellidos
 from inferencia.texto import normalizar, plano
-from lectores.comun import campo, corregir_rotulos, fecha_rotulada, persona
+from lectores.comun import ROTULOS, campo, corregir_rotulos, fecha_rotulada, persona
+
+
+def _direccion(t):
+    """Lee DOMICILIO/DIRECCION, incluso cuando el valor ocupa dos renglones.
+
+    El motor puede anteponer un par rótulo-valor recortado al texto completo. Se toma
+    la lectura más larga para conservar el segundo renglón del domicilio.
+    """
+    candidatos = [campo(t, r"DOMICILIO|DIRECCION")]
+    lineas = t.splitlines()
+    for i, linea in enumerate(lineas):
+        rotulo = re.match(r"^(?:DOMICILIO|DIRECCION)\s*[:.\-]?\s*(.*)$", linea)
+        if not rotulo:
+            continue
+        partes = [rotulo.group(1)] if rotulo.group(1) else []
+        for siguiente in lineas[i + 1:i + (2 if partes else 3)]:
+            if re.match(r"(?:" + ROTULOS + r")\b", siguiente):
+                break
+            partes.append(siguiente)
+        if partes:
+            candidatos.append(" ".join(partes).strip(" .:-"))
+    return max(candidatos, key=len)
 
 
 def extraer_carnet(texto):
@@ -27,7 +50,7 @@ def extraer_carnet(texto):
                    "fecha_vencimiento": fecha_rotulada(t, r"FECHA DE VENCIMIENTO|FECHA DE EXPIRACION|VALIDO HASTA|VENCIMIENTO|EXPIRA E[LFHI1]?"),
                    "profesion": campo(t, r"PROFESION\s*/\s*OCUPACION|PROFESION|OCUPACION"),
                    "lugar_nacimiento": campo(t, r"LUGAR DE NACIMIENTO"),
-                   "nacionalidad": campo(t, r"NACIONALIDAD"), "domicilio": campo(t, r"DOMICILIO") or campo(t, r"DIRECCION"),
+                   "nacionalidad": campo(t, r"NACIONALIDAD"), "direccion": _direccion(t),
                    "estado_civil": campo(t, r"ESTADO CIVIL"), "sexo": campo(t, r"SEXO"),
                    # reverso de la cédula de extranjero.
                    "resolucion_migratoria": campo(t, r"RESOLUCION ADMINISTRATIVA\s*(?:\(\s*DIGEMIG\s*\))?"),
@@ -36,41 +59,62 @@ def extraer_carnet(texto):
     # solo de letras (2 a 6 palabras) después de 'impresión pertenece'.
     if not campos["nombre_persona"]:
         # El rótulo puede quedar con basura delante ('AA A:') y el nombre en el renglón siguiente.
-        a = re.search(r"(?:^|\n)\s*(?:[A-Z]{1,3}\s+)?A\s*:\s*\n?\s*([A-Z]+(?: [A-Z]+){1,5})\s*(?:\n|$)", t)
+        a = re.search(r"(?:^|\n)\s*(?:[A-Z]{1,3}\s+)?A\s*:\s*\n?\s*([A-Z]+(?:[-'][A-Z]+)*(?: [A-Z]+(?:[-'][A-Z]+)*){1,11})\s*(?:\n|$)", t)
         if not a:
-            a = re.search(r"PERTENECE[^\n]*\n(?:[^\n]*\n){0,4}?\s*([A-Z]{2,}(?: [A-Z]{2,}){1,5})\s*(?:\n|$)", t)
+            a = re.search(r"PERTENECE[^\n]*\n(?:[^\n]*\n){0,4}?\s*([A-Z]{2,}(?:[-'][A-Z]+)*(?: [A-Z]{2,}(?:[-'][A-Z]+)*){1,11})\s*(?:\n|$)", t)
         if a:
             campos["nombre_persona"] = a.group(1)
     if not campos["lugar_nacimiento"]:
         en = re.search(r"NACID[OA] EL[^\n]*\n\s*EN\b\s*:?\s*([^\n]*)(?:\n\s*([A-Z][A-Z .,-]{4,80}))?", t)
         if en:
             campos["lugar_nacimiento"] = (en.group(1) or en.group(2) or "").strip()
-    campos["sexo"] = _sexo(campos["sexo"])
+    campos["sexo"] = _sexo(campos["sexo"], campos.get("estado_civil"))
+    _completar_nombres_desde_persona(campos)
     # Departamento de expedición (carnet antiguo: 'EXP. PD') y de nacimiento ('COCHABAMBA-CHAPARE-QUINTANILLA').
     campos["departamento"] = departamento_por_sigla(campos["expedido"], "sigla de expedición del CI")
     _lugar_de_nacimiento(campos)
     return campos
 
 
-def _sexo(leido):
-    """'FEMENINO', 'F', 'FEMENINO/F' -> FEMENINO. Cualquier otra lectura ('T') queda vacía: la MRZ puede completarla."""
+def _completar_nombres_desde_persona(campos):
+    """Si solo se leyó nombre_persona (carnet antiguo sin MRZ), separa nombres y apellidos."""
+    if campos.get("apellido_paterno") or campos.get("apellido_materno"):
+        return
+    if campos.get("apellidos"):
+        resto, apellidos = separar_apellidos(valor(campos["apellidos"]), maximo=1)
+        campos["apellido_paterno"] = resto or apellidos[0]
+        campos["apellido_materno"] = apellidos[0] if resto else ""
+    elif not campos.get("nombres"):
+        campos.update(campos_nombre(valor(campos.get("nombre_persona")) or ""))
+
+
+def _sexo(leido, estado_civil=""):
+    """'FEMENINO', 'F', 'FEMENINO/F' -> FEMENINO. Si falta, infiere de estado_civil ('SOLTERA'/'SOLTERO')."""
     palabra = re.match(r"\s*([A-Z]+)", leido or "")
     palabra = palabra.group(1) if palabra else ""
     if palabra == "F" or palabra.startswith("FEM"):
         return "FEMENINO"
     if palabra == "M" or palabra.startswith("MAS"):
         return "MASCULINO"
+    ec = (estado_civil or "").strip().upper()
+    if ec in ("SOLTERA", "CASADA", "VIUDA", "DIVORCIADA"):
+        return "FEMENINO"
+    if ec in ("SOLTERO", "CASADO", "VIUDO", "DIVORCIADO"):
+        return "MASCULINO"
     return ""
 
 
 def _lugar_de_nacimiento(campos):
     """Separa 'COCHABAMBA-AYOPAYA-COCAPATA' en departamento, provincia y localidad de nacimiento."""
-    partes = lugar_por_partes(valor(campos.get("lugar_nacimiento") or ""))
+    crudo = re.sub(r"[^A-Z0-9Ñ]+$", "", valor(campos.get("lugar_nacimiento") or "").strip())
+    partes = lugar_por_partes(crudo)
     if partes.get("lugar"):
-        campos["lugar_nacimiento"] = partes["lugar"]
+        campos["lugar_nacimiento"] = re.sub(r"[^A-Z0-9Ñ]+$", "", partes["lugar"])
+    elif crudo:
+        campos["lugar_nacimiento"] = crudo
     campos["departamento_nacimiento"] = partes["departamento"]
-    campos["provincia_nacimiento"] = partes.get("provincia", "")
-    campos["localidad_nacimiento"] = partes.get("localidad", "")
+    campos["provincia_nacimiento"] = re.sub(r"[^A-Z0-9Ñ]+$", "", partes.get("provincia", ""))
+    campos["localidad_nacimiento"] = re.sub(r"[^A-Z0-9Ñ]+$", "", partes.get("localidad", ""))
 
 
 # La MRZ protege con dígitos de control el número, el nacimiento y el vencimiento: si es válida, manda.
@@ -105,7 +149,7 @@ def completar_con_mrz(campos, advertencias, texto, paginas):
 # Reverso del carnet boliviano con MRZ (SEGIP): cuatro valores en una columna, a una altura fija medida desde
 # la MRZ (en anchos de MRZ). Se usa solo para los campos cuyo rótulo no se leyó, y solo si están los cuatro
 # renglones y cada uno cae en su casilla; el contenido no importa (sirve para nacidos fuera de Bolivia).
-_CASILLAS_REVERSO = (("lugar_nacimiento", -0.48), ("domicilio", -0.40), ("profesion", -0.325), ("estado_civil", -0.245))
+_CASILLAS_REVERSO = (("lugar_nacimiento", -0.48), ("direccion", -0.40), ("profesion", -0.325), ("estado_civil", -0.245))
 _COLUMNA_REVERSO, _ROTULOS_REVERSO = 0.13, re.compile(r"LUGAR|NACIMIENTO|DOMICILIO|OCUPACION|PROFESION|ESTADO CIVIL")
 
 

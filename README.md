@@ -1,6 +1,6 @@
 # Tilcayo
 
-Servicio local de OCR para títulos, carnets y certificados de nacimiento. Motor RapidOCR PP-OCRv6 sobre
+Servicio local de OCR para títulos, carnets, certificados de nacimiento y documentos administrativos. Motor RapidOCR PP-OCRv6 sobre
 ONNX Runtime, **solo CPU**, con los modelos incluidos en el paquete (no descarga nada al arrancar).
 No usa torch ni Docling: unos 410 MB en disco y menos de 1 GB de RAM con 2 procesos.
 
@@ -13,17 +13,18 @@ No usa torch ni Docling: unos 410 MB en disco y menos de 1 GB de RAM con 2 proce
 |---|---|---|
 | GET | `/salud` | Estado del servicio |
 | POST | `/ocr?nombre=x.pdf` | Título (compatibilidad) |
-| POST | `/ocr/titulo?nombre=x.pdf` | Título o diploma |
+| POST | `/ocr/titulo?nombre=x.pdf` | Título, diploma, certificado o constancia de experiencia |
 | POST | `/ocr/carnet?nombre=x.jpg` | Cédula de identidad |
 | POST | `/ocr/certificado-nacimiento?nombre=x.pdf` | Certificado de nacimiento |
+| POST | `/ocr/administrativo?nombre=x.docx` | Hoja de vida, registro de beneficiario o registro tributario |
 | POST | `/ocr/auto?nombre=x.pdf` | Detecta el tipo y usa el lector que corresponde (agrega `ruta_detectada`) |
 
-El cuerpo son los bytes del archivo: PDF, PNG, JPG, TIFF, BMP o WEBP, hasta 20 MB. La respuesta es
+El cuerpo son los bytes del archivo: PDF, DOCX, PNG, JPG, TIFF, BMP o WEBP, hasta 20 MB. La respuesta es
 `{"ok", "tipo_documento", "texto", "campos", "campos_pendientes", "advertencias"}`. Tilcayo agrega
 `mrz` (en carnets), `motor` (giro, regiones y tiempo por página) y `segundos`.
 
 `categoria` clasifica lo leído: `pregrado` (licenciatura, técnico, provisión nacional), `posgrado` (diplomado,
-especialidad, maestría, doctorado), `bachillerato`, `curso` (certificado sin grado), `identidad`, `nacimiento` u
+especialidad, maestría, doctorado), `bachillerato`, `curso` (certificado sin grado), `idioma`, `experiencia`, `identidad`, `nacimiento` u
 `otros` (reversos y documentos no reconocidos). `documento` dice cuál es: `DIPLOMA ACADEMICO`,
 `TITULO EN PROVISION NACIONAL`, `DIPLOMA ACADEMICO · MAESTRIA`, `CEDULA DE EXTRANJERO`, `REVERSO DE TITULO`…
 

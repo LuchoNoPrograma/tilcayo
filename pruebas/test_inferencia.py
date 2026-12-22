@@ -86,7 +86,12 @@ carnet = extraer_carnet("EL SERVICIO GENERAL DE IDENTIFICACION PERSONAL\nCERTIFI
                         "e impresion pertenece\n1234567\naa A:\nJUAN PEREZ MAMANI\nNacido el 1 de Enero de 2000\n"
                         "En\nPANDO-NICOLAS SUAREZ-COBIJA\nDamicilio CALLE 1, COBIJA")
 caso("carnet nombre", carnet["nombre_persona"], "JUAN PEREZ MAMANI")
-caso("carnet domicilio", carnet["domicilio"], "CALLE 1, COBIJA")
+caso("carnet domicilio como direccion", carnet["direccion"], "CALLE 1, COBIJA")
+caso("carnet direccion sin domicilio", extraer_carnet("DIRECCION: CALLE 2, COBIJA")["direccion"], "CALLE 2, COBIJA")
+caso("carnet domicilio en dos lineas", extraer_carnet(
+    "DOMICILIO: AV. DEL LAGO N°24\nPROFESION: DOCENTE\n"
+    "DOMICILIO:\nAV. DEL LAGO N°24\nESQ. CALLE LAS FLORES\nPROFESION: DOCENTE"
+)["direccion"], "AV. DEL LAGO N°24 ESQ. CALLE LAS FLORES")
 caso("carnet departamento de nacimiento", carnet["departamento_nacimiento"].valor, "PANDO")
 caso("carnet provincia y localidad", (carnet["provincia_nacimiento"], carnet["localidad_nacimiento"]),
      ("NICOLAS SUAREZ", "COBIJA"))
@@ -234,6 +239,24 @@ caso("título: maestría con 'en:' (UAJMS)", (mae_uajms["nivel"], mae_uajms["nom
 
 from lectores.carnet import _sexo  # noqa: E402
 caso("carnet: sexo", [_sexo(x) for x in ("FEMENINO", "F", "MASCULINO/M", "T", "")], ["FEMENINO", "FEMENINO", "MASCULINO", "", ""])
+
+# Los mismos apellidos se conservan en carnets sin rótulos y títulos.
+for nombre, esperado in (
+    ("Mario Andrés Flores Mamani", ("MARIO ANDRES", "FLORES", "MAMANI")),
+    ("Ana da Silva", ("ANA", "DA SILVA", "")),
+    ("Ana Paula da Silva dos Santos", ("ANA PAULA", "DA SILVA", "DOS SANTOS")),
+    ("Luis Miguel de la Cruz del Río", ("LUIS MIGUEL", "DE LA CRUZ", "DEL RIO")),
+    ("Ana María Isabel de los Ríos van der Meer", ("ANA MARIA ISABEL", "DE LOS RIOS", "VAN DER MEER")),
+):
+    for campos in (extraer_carnet("CEDULA DE IDENTIDAD\nA: " + nombre),
+                   extraer_campos("LICENCIADO EN DERECHO\nA FAVOR DE:\n" + nombre)):
+        caso("separación de apellidos compuestos",
+             tuple(campos[k] for k in ("nombres", "apellido_paterno", "apellido_materno")), esperado)
+
+rotulado = extraer_carnet("NOMBRES: ANA PAULA\nAPELLIDOS: DA SILVA")
+caso("carnet: conserva rótulo de nombres",
+     (rotulado["nombres"], rotulado["apellido_paterno"], rotulado["apellido_materno"]),
+     ("ANA PAULA", "DA SILVA", ""))
 
 import struct  # noqa: E402
 from motor import elegir_nucleos, leer_cpu_sets  # noqa: E402

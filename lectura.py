@@ -1,15 +1,15 @@
-"""Lectura de un archivo con el OCR: imagen o PDF (texto embebido si lo hay; si no, una página por proceso).
+"""Lectura de un archivo con el OCR: imagen, PDF o DOCX.
 
 El OCR corre en un pool de procesos (`iniciar_pool`). PDFium no admite llamadas desde varios hilos: abrir el
 PDF y leer su texto embebido va de a uno (es rápido); el render y el OCR de cada página corren en el pool.
 """
 import multiprocessing
 import os
-import re
 import threading
 from concurrent.futures import ProcessPoolExecutor
 
 import motor
+from lectores.word import leer_docx
 
 
 PROCESOS = int(os.environ.get("TILCAYO_PROCESOS", "2"))
@@ -43,6 +43,8 @@ def leer_crudo(datos, modo):
     previa = getattr(REUSO, "lectura", None)
     if previa and previa[0] is datos and previa[1] == modo:
         return previa[2]
+    if datos.startswith(b"PK\x03\x04"):
+        return [(None, leer_docx(datos))], None
     if datos[:5] != b"%PDF-":
         resultado = POOL.submit(motor.procesar, ("imagen", datos, None, modo)).result(timeout=TIEMPO_LIMITE)
         return [(resultado, "")], None
@@ -58,7 +60,7 @@ def leer_crudo(datos, modo):
         finally:
             documento.close()
     trabajos = {i: POOL.submit(motor.procesar, ("pdf", datos, i, modo))
-                for i, texto in enumerate(embebidos) if len(re.sub(r"\s", "", texto)) < TEXTO_PDF_MINIMO}
+                for i, texto in enumerate(embebidos) if sum(c.isalnum() for c in texto) < TEXTO_PDF_MINIMO}
     return [(trabajos[i].result(timeout=TIEMPO_LIMITE) if i in trabajos else None, embebido)
             for i, embebido in enumerate(embebidos)], paginas
 
@@ -70,10 +72,19 @@ def leer_texto(datos, con_pares=False, modo="completo"):
     """
     leidas, paginas = leer_crudo(datos, modo)
     if paginas is None:
-        resultado = leidas[0][0]
+        resultado, embebido = leidas[0]
+        if resultado is None:
+            return embebido, {"paginas": [{"texto_embebido": True}]}
         return _con_pares(resultado, con_pares), {"paginas": [resultado]}
-    textos = [_con_pares(resultado, con_pares) if resultado else embebido for resultado, embebido in leidas]
-    detalle = [resultado or {"texto_embebido": True} for resultado, _ in leidas]
+    textos, detalle = [], []
+    for resultado, embebido in leidas:
+        ocr = _con_pares(resultado, con_pares) if resultado else ""
+        if resultado and sum(c.isalnum() for c in resultado["texto"]) >= max(1, sum(c.isalnum() for c in embebido)):
+            textos.append(ocr)
+            detalle.append(resultado)
+        else:
+            textos.append(embebido)
+            detalle.append({"texto_embebido": True} if embebido.strip() else resultado or {})
     return "\n\n".join(textos), {"paginas": detalle, "paginas_pdf": paginas, "textos": textos}
 
 

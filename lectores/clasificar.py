@@ -4,6 +4,7 @@ import re
 from catalogos.grados import NIVELES_POSGRADO, NIVELES_PREGRADO
 from inferencia.mrz import leer_mrz
 from inferencia.texto import normalizar
+from lectores.constancia import EXPERIENCIA, IDIOMA
 from lectores.titulo import MARCA_REVERSO, extraer_campos
 
 
@@ -22,6 +23,8 @@ MARCA_NACIMIENTO = re.compile(r"CERTIFICADO DE NACIMIENTO|SERECI")
 def clasificar_titulo(campos, texto=""):
     """(categoria, documento): ('pregrado', 'DIPLOMA ACADEMICO'), ('posgrado', 'DIPLOMA ACADEMICO · MAESTRIA')..."""
     nivel, tipo = campos.get("nivel") or "", campos.get("tipo") or ""
+    if tipo in (IDIOMA, EXPERIENCIA):
+        return ("idioma" if tipo == IDIOMA else "experiencia"), tipo
     if nivel in NIVELES_POSGRADO:
         categoria = "posgrado"
     elif nivel in NIVELES_PREGRADO or tipo in ("TITULO EN PROVISION NACIONAL", "CERTIFICADO DE EGRESO"):
@@ -53,9 +56,29 @@ def aviso_ruta(respuesta, esperada):
         respuesta["advertencias"].append("Parece %s: use la ruta /ocr/%s." % parece)
 
 
+def documento_administrativo(texto):
+    """Identifica formularios por sus encabezados y rótulos característicos."""
+    t = " ".join(normalizar(texto).split())
+    encabezado = t[:500]
+    if re.search(r"\b(?:HOJA DE VIDA|CURRICULUM VITAE|FICHA (?:DE|DEL) DOCENTE)\b", encabezado):
+        return "HOJA DE VIDA"
+    if "BENEFICIARIO" in encabezado and re.search(
+        r"\b(?:SIGEP|REGISTRO DE BENEFICIARIOS?|SISTEMA DE GESTION PUBLICA)\b", t
+    ):
+        return "REGISTRO DE BENEFICIARIO"
+    if re.search(
+        r"\b(?:REGISTRO UNICO DE CONTRIBUYENTES|NUMERO DE IDENTIFICACION TRIBUTARIA|"
+        r"CERTIFICADO DE INSCRIPCION)\b", encabezado
+    ) and re.search(r"\b(?:NIT|IMPUESTOS NACIONALES|CONTRIBUYENTES)\b", t):
+        return "REGISTRO TRIBUTARIO"
+    return ""
+
+
 def detectar(texto):
     """Ruta según el texto: nacimiento por su encabezado, carnet por su encabezado o MRZ, título si se
     reconoce grado o tipo; lo demás va al lector de títulos y queda como 'otros'."""
+    if documento_administrativo(texto):
+        return "administrativo"
     t = normalizar(texto)
     if MARCA_NACIMIENTO.search(t):
         return "certificado-nacimiento"

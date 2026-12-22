@@ -66,6 +66,46 @@ def departamento_de_universidad(nombre):
     return (UNIVERSIDADES.get(nombre) or {}).get("departamento", "")
 
 
+_SELLOS_EMISOR = re.compile(r"\b(?:EDUC\.AR|VIRTUAL\s+EDUCA(?:\s+ARGENTINA)?|OEI|OEA|FATLA)\b")
+_ENTIDAD = (
+    r"(?:UNIVERSIDAD|INSTITUTO|ESCUELA|ACADEMIA|FUNDACION|ASOCIACION|ORGANIZACION|"
+    r"COLEGIO|CAMARA|CORPORACION|CENTRO|MINISTERIO|SECRETARIA|SOCIEDAD|EMPRESA|CONSORCIO)"
+)
+_EMISOR_ROTULO = re.compile(
+    r"\b(?:ORGANIZAD[OA]\s+POR|IMPARTID[OA]\s+POR|EMITID[OA]\s+POR|"
+    r"INSTITUCION\s+(?:EMISORA|ORGANIZADORA)|ENTIDAD\s+(?:EMISORA|ORGANIZADORA)|"
+    r"ORGANIZA(?:DOR(?:A)?)?)\s*:?\s+([^\n;]{3,110})"
+)
+_EMISOR_ACCION = re.compile(
+    rf"(?m)^(?:(?:EL|LA) )?({_ENTIDAD}[^.;:]{{3,160}}?)\s+"
+    r"(?:CERTIFICAN?|HACE\s+CONSTAR|OTORGAN?|ACREDITAN?|EXPIDE[N]?)\b"
+)
+
+
+def _emisor_literal(cuerpo):
+    """Emisores rotulados o identificados en el cuerpo por una fórmula de certificación."""
+    for m in _EMISOR_ROTULO.finditer(cuerpo):
+        candidato = re.split(r"\s+(?:EN\s+(?:FECHA|MODALIDAD)|DEL?\s+\d|"
+                             r"CON\s+(?:UNA|EL|LA)|CERTIFICA[N]?|EL\s+DIA)\b", m.group(1))[0]
+        candidato = candidato.strip(' .,:"“”')
+        if re.search(r"[A-Z]{2,}", candidato):
+            return Inferencia(candidato, literal=candidato, fuente="emisor explícito")
+    sellos = list(dict.fromkeys(" ".join(m.group(0).split()) for m in _SELLOS_EMISOR.finditer(cuerpo)))
+    # Si el logotipo y el texto nombran a la misma entidad, conserva la variante más completa.
+    sellos = [s for s in sellos if not any(otro.startswith(s + " ") for otro in sellos)]
+    if sellos:
+        return Inferencia(" Y ".join(sellos), literal=" / ".join(sellos), fuente="marcas de institución emisora")
+    accion = _EMISOR_ACCION.search(cuerpo)
+    if accion:
+        candidato = " ".join(accion.group(1).split()).strip(" ,")
+        return Inferencia(candidato, literal=candidato, fuente="fórmula de certificación")
+    for linea in cuerpo.splitlines()[:8]:
+        m = re.fullmatch(rf"{_ENTIDAD}\s+[A-Z0-9][A-Z0-9 &'().,-]{{3,100}}", linea)
+        if m and not re.search(r"\b(?:CERTIFICA|ORGANIZAD[OA]|APROBACION|ESTUDIOS)$", linea):
+            return Inferencia(linea, literal=linea, fuente="encabezado de institución")
+    return Inferencia("")
+
+
 def extraer_centro(cuerpo, todo):
     """Inferencia con el nombre oficial de la institución que emite el título."""
     # Primero, el nombre partido en dos renglones cuando el primero es corto.
@@ -88,6 +128,9 @@ def extraer_centro(cuerpo, todo):
             if m:
                 return Inferencia(nombre, literal=m.group(0), interpretacion="%s = %s" % (m.group(0), nombre),
                                   fuente="sigla de la universidad")
+    emisor = _emisor_literal(cuerpo)
+    if emisor:
+        return emisor
     # Institución no listada: la primera con al menos tres palabras propias
     for cand in _candidatos_centro(cuerpo):
         if len(re.findall(r"[A-Z]{3,}", cand)) >= 3:

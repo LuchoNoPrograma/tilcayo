@@ -4,7 +4,7 @@
 GRADOS = [
     ("DOCTORADO", r"DOCTOR[A]?\s+EN:?\s+"),
     ("MAESTRIA", r"(?:MAGISTER|MAGISTRA|MASTER|MAESTRIA)\s+(?:EN:?\s+)?"),
-    ("ESPECIALIDAD", r"(?:ESPECIALISTA|ESPECIALIDAD)\s+EN:?\s+"),
+    ("ESPECIALIDAD", r"(?:ESPECIALISTA|ESPECIALIDAD|ESPECIALIZACION)\s+EN:?\s+"),
     ("DIPLOMADO", r"DIPLOMADO\s+EN:?\s+"),
     ("DIPLOMADO", r"(?<=\bDEL )DIPLOMADO[ \t]+(?!EN\b)(?=[A-Z]+[ \t]+[A-Z])"),  # 'módulos del Diplomado Docente Tutor'
 

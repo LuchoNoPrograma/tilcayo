@@ -7,6 +7,8 @@ en campos numéricos O->0, B->8, I->1; en campos de letras 0->O, 8->B, 1->I, 5->
 import re
 from datetime import date
 
+from inferencia.personas import separar_apellidos
+
 _A_DIGITO = str.maketrans({"O": "0", "Q": "0", "D": "0", "B": "8", "I": "1", "L": "1", "Z": "2", "S": "5", "G": "6"})
 _A_LETRA = str.maketrans({"0": "O", "8": "B", "1": "I", "5": "S", "2": "Z", "6": "G"})
 
@@ -42,7 +44,7 @@ def _fecha(aammdd, futuro=False):
     try:
         aa, mm, dd = int(aammdd[:2]), int(aammdd[2:4]), int(aammdd[4:6])
         hoy = date.today().year % 100
-        siglo = 2000 if (aa <= hoy + 20 if futuro else aa <= hoy) else 1900
+        siglo = 2000 if (futuro or aa <= hoy) else 1900
         return date(siglo + aa, mm, dd).strftime("%d/%m/%Y")
     except ValueError:
         return ""
@@ -84,7 +86,8 @@ def leer_mrz(texto):
     if not all(controles.values()):
         return {"valida": False, "controles": controles, "lineas": [l1, l2]}
     apellidos, _, nombres = _ajustar(nombres_token).partition("<<")
-    apellidos = [p for p in apellidos.split("<") if p]
+    apellidos = " ".join(apellidos.split("<")).strip()
+    resto, grupos = separar_apellidos(apellidos, maximo=1)
     nombres = " ".join(p for p in nombres.split("<") if p and not re.fullmatch(r"[A-Z]", p))
     return {
         "valida": True,
@@ -95,8 +98,8 @@ def leer_mrz(texto):
         "sexo": {"M": "MASCULINO", "F": "FEMENINO"}.get(l2[7], ""),
         "fecha_vencimiento": _fecha(vencimiento, futuro=True),
         "nacionalidad": l2[15:18],
-        "apellido_paterno": apellidos[0] if apellidos else "",
-        "apellido_materno": " ".join(apellidos[1:]),
-        "apellidos": " ".join(apellidos),
+        "apellido_paterno": (resto or grupos[0]) if grupos else "",
+        "apellido_materno": grupos[0] if resto else "",
+        "apellidos": apellidos,
         "nombres": nombres,
     }

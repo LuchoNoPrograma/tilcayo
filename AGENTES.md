@@ -28,7 +28,7 @@ X-Api-Key: <clave>            # solo si el servidor define TILCAYO_API_KEY
 ```
 
 - El cuerpo son los **bytes crudos** del archivo, no multipart ni base64.
-- `nombre` solo sirve para saber la extensión: pdf, png, jpg, jpeg, tif, tiff, bmp o webp.
+- `nombre` solo sirve para saber la extensión: docx, pdf, png, jpg, jpeg, tif, tiff, bmp o webp.
 - Tamaño máximo: 20 MB. Un PDF se lee hasta su página 30 (`TILCAYO_MAX_PAGINAS`).
 - Tiempo típico en CPU: entre 2 y 4 s por página; un PDF de 18 páginas tarda unos 50 s (25 s con GPU). Ponga un
   tiempo de espera de 300 s en el cliente.
@@ -36,10 +36,11 @@ X-Api-Key: <clave>            # solo si el servidor define TILCAYO_API_KEY
 | Ruta | Para |
 |---|---|
 | `GET /salud` | Saber si está encendido: `{"ok": true, "motor": "tilcayo", "procesos": 2, "hilos": 4, "nucleos": 8, "ia": false}`; en Windows agrega `rendimiento_windows` |
-| `POST /ocr/auto` | Tipo desconocido: lo detecta y agrega `ruta_detectada` (`titulo`, `carnet` o `certificado-nacimiento`) |
-| `POST /ocr/titulo` | Título en provisión nacional, diploma académico, posgrado, bachillerato o certificado de curso |
+| `POST /ocr/auto` | Tipo desconocido: lo detecta y agrega `ruta_detectada` (`titulo`, `carnet`, `certificado-nacimiento` o `administrativo`) |
+| `POST /ocr/titulo` | Título en provisión nacional, diploma académico, posgrado, bachillerato, certificado de curso o idioma, o constancia de experiencia |
 | `POST /ocr/carnet` | Cédula de identidad o de extranjero (anverso, reverso o ambos en un PDF) |
 | `POST /ocr/certificado-nacimiento` | Certificado de nacimiento |
+| `POST /ocr/administrativo` | Hojas de vida, registros SIGEP y tributarios. Devuelve el texto sin campos estructurados. En DOCX lee el texto del cuerpo, los encabezados y las tablas |
 | `POST /ocr` | Igual que `/ocr/titulo`; se mantiene por compatibilidad |
 
 Ejemplos:
@@ -100,7 +101,7 @@ Ejemplo con datos ficticios:
 | Campo | Qué es |
 |---|---|
 | `ok` | `true` si se pudo leer. Con `false` viene `mensaje` |
-| `categoria` | `pregrado`, `posgrado`, `bachillerato`, `curso`, `identidad`, `nacimiento` u `otros` |
+| `categoria` | `pregrado`, `posgrado`, `bachillerato`, `curso`, `idioma`, `experiencia`, `identidad`, `nacimiento` u `otros` |
 | `documento` | Nombre del documento: `DIPLOMA ACADEMICO`, `TITULO EN PROVISION NACIONAL`, `DIPLOMA ACADEMICO · MAESTRIA`, `CERTIFICADO`, `CEDULA DE IDENTIDAD`, `CEDULA DE EXTRANJERO`, `CERTIFICADO DE NACIMIENTO`, `REVERSO DE TITULO` o vacío |
 | `texto` | Todo el texto leído, en orden de lectura |
 | `campos` | Datos detectados, solo texto: es lo que se guarda. Si un dato no está, viene como cadena vacía |
@@ -121,9 +122,15 @@ Las fechas vienen como `dd/mm/aaaa`.
   `MAESTRIA`…), `tipo`, `serie`, `fecha_emision`, `fecha_texto` (solo mes y año, cuando falta el día), `ci`,
   `centro_formacion` y `departamento` (donde se emitió). Los obligatorios son
   `nombre_persona`, `nombre_titulo`, `fecha_emision` y `serie`.
+- **Curso o seminario:** `nombre_titulo` es el nombre del evento y `centro_formacion` identifica al organizador.
+  `duracion_horas` se devuelve como texto numérico con punto decimal. `fecha_inicio` y `fecha_fin` se extraen
+  cuando el período consta en el documento. La fecha de emisión se lee por separado. Los campos requeridos son
+  `nombre_persona`, `nombre_titulo` y `centro_formacion`.
+- **Certificado de idioma:** `idioma` y `nivel` (p. ej. `B2`), cuando constan en el certificado.
+- **Constancia de experiencia:** `institucion`, `cargo`, `asignatura`, `fecha_inicio` y `fecha_fin`, según el texto.
 - **Carnet:** `ci`, `complemento`, `expedido`, `nombres`, `apellido_paterno`, `apellido_materno`, `apellidos`,
   `nombre_persona`, `fecha_nacimiento`, `fecha_emision`, `fecha_vencimiento`, `lugar_nacimiento`, `nacionalidad`,
-  `domicilio`, `estado_civil`, `sexo`, `profesion`, `departamento` (de expedición, por la sigla del carnet
+  `direccion` (leída de «DOMICILIO» o «DIRECCIÓN»; se repite en `domicilio` por compatibilidad), `estado_civil`, `sexo`, `profesion`, `departamento` (de expedición, por la sigla del carnet
   antiguo) y, del lugar de nacimiento («COCHABAMBA-AYOPAYA-COCAPATA»), `departamento_nacimiento`,
   `provincia_nacimiento` y `localidad_nacimiento`. Las cédulas de extranjero traen además
   `resolucion_migratoria` y `tipo_permanencia`. Los obligatorios son `ci`, `nombre_persona` y `fecha_nacimiento`.
